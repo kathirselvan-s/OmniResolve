@@ -1,0 +1,165 @@
+# ============================================================================
+# Python & Backend (FastAPI)
+# ============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+.venv
+
+# pytest
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.hypothesis/
+
+# Alembic
+alembic/versions/__pycache__/
+
+# Python profiling
+*.prof
+*.lprof
+
+# ============================================================================
+# Node.js & Frontend (React/Vite)
+# ============================================================================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+dist/
+dist-ssr/
+*.local
+
+# Frontend build cache
+.vite/
+
+# ============================================================================
+# Environment & Secrets
+# ============================================================================
+.env
+.env.local
+.env.*.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# ============================================================================
+# IDE & Editor
+# ============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*.swn
+*~
+.DS_Store
+.AppleDouble
+.LSOverride
+*.sublime-project
+*.sublime-workspace
+.project
+.pydevproject
+.settings/
+*.iml
+.gradle
+.classpath
+
+# Vim
+[._]*.s[a-v][a-z]
+[._]*.sw[a-p]
+[._]s[a-v][a-z]
+[._]sw[a-p]
+
+# VS Code
+.vscode-test/
+
+# ============================================================================
+# Operating System
+# ============================================================================
+Thumbs.db
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+[Dd]esktop.ini
+$RECYCLE.BIN/
+
+# macOS
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Linux
+.trash-*
+
+# ============================================================================
+# Logs & Temporary Files
+# ============================================================================
+*.log
+*.log.*
+logs/
+tmp/
+temp/
+*.tmp
+
+# ============================================================================
+# Database & Cache
+# ============================================================================
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.sql
+.redis/
+redis-data/
+
+# ============================================================================
+# Dependencies & Lockfiles
+# ============================================================================
+# Note: uv.lock is committed, but keep node package-lock patterns
+# For Python: uv.lock is tracked
+
+# ============================================================================
+# Build & Output
+# ============================================================================
+backend/build_output.txt
+frontend/build_output.txt
+npm_output.txt
+
+# ============================================================================
+# OS-specific hidden files
+# ============================================================================
+.windows-build-tools
+.node-gyp

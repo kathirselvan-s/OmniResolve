@@ -1,0 +1,655 @@
+# OmniResolve v2 — Product Requirements Document
+### Unified Customer Complaint Communication Dashboard + Omni-Channel Platform
+**Version:** 2.0 | **Addresses:** PS5 + PS8 | **Base:** OmniResolve AI (existing)
+
+---
+
+## 1. Executive Summary
+
+OmniResolve v2 evolves the existing banking complaint system into a **full omni-channel AI platform** that satisfies both problem statements. The upgrade retains the proven FastAPI + Celery + PostgreSQL + Redis backbone with **local Ollama LLMs**, adding five new channels, SLA management, regulatory compliance, and a completely redesigned agent workspace.
+
+**Decision: UPDATE existing project (~45% new code, ~15% modified, ~40% retained)**
+- Architecture is sound — no rewrite needed
+- AI processing via Ollama (llama3.2 + nomic-embed-text) running locally
+- New modules added for SLA, compliance, channel orchestration, customer 360
+
+---
+
+## 2. Problem Statement Mapping
+
+| Requirement | Source | OmniResolve v2 Feature |
+|---|---|---|
+| Aggregate all channels | PS5 + PS8 | 6-channel ingest normaliser |
+| Auto-categorise by type/product/severity/sentiment | PS5 | Ollama NLP pipeline (Step 1) |
+| Extract key issues | PS5 | Named entity extraction in Step 1 |
+| Identify duplicate / related complaints | PS5 | nomic-embed-text + pgvector cosine similarity |
+| Suggest resolution templates / next-best actions | PS5 | Draft response generator (Step 6) |
+| 360-degree complaint view with full history | PS5 | Customer 360 module |
+| SLA tracking + escalation management | PS5 | SLA engine with breach alerting |
+| Regulatory reporting | PS5 | Compliance module + audit export |
+| Automated draft responses for agent review | PS5 + PS8 | Step 6 + Agent Copilot panel |
+| Trend analysis + root cause identification | PS5 | Analytics module + Step 5 Ollama |
+| Unified real-time view across all channels | PS8 | Customer 360 + WebSocket live feed |
+| Context-preserving conversation continuity | PS8 | ConversationThread model (existing) |
+| Auto-draft contextual responses | PS8 | Agent Copilot with conversation context |
+| Summarise prior conversations for agents | PS8 | Conversation summary (Step 1 extended) |
+| Real-time intent + sentiment detection | PS8 | Streaming sentiment via Ollama |
+| Regulatory compliance of outbound comms | PS8 | DNC check + consent validator (Step 7) |
+| Preference management + channel orchestration | PS8 | CustomerPreference model + channel router |
+| Transactional + marketing communication | PS8 | Communication type flag + template library |
+
+---
+
+## 3. AI Model Configuration (Ollama)
+
+### Model Deployment
+- **Data privacy**: All customer financial data stays on-premise
+- **No API cost**: Free inference, no rate limits
+- **Regulatory fit**: Banking data residency requirements met
+- **Customisable**: Fine-tune on bank-specific complaint data
+
+### Model Assignments
+
+| Task | Model | Details |
+|---|---|---|
+| Complaint classification + NER + sentiment + summary + draft response | `llama3.2:3b` | Structured JSON output, fast inference (~2GB) |
+| Root cause analysis (complex, multi-complaint) | `llama3.2` | Better reasoning for trend analysis (~4GB) |
+| Embeddings for duplicate detection | `nomic-embed-text` | 768-dimensional vectors, local, Apache licensed (~274MB) |
+| Conversation summary for agents | `llama3.2:3b` | Optimized for real-time agent assist |
+| Regulatory content check | `llama3.2:3b` + rules | Rule-based checks first, LLM for edge cases |
+
+### Ollama Setup (added to README)
+
+```bash
+# Install Ollama
+curl -fsSL https://ollama.ai/install.sh | sh
+
+# Pull required models
+ollama pull llama3.2:3b        # Fast NLP pipeline model (~2GB)
+ollama pull llama3.2           # Root cause / analytics model (~4GB)
+ollama pull nomic-embed-text   # Embeddings (~274MB)
+
+# Ollama runs at http://localhost:11434 by default
+```
+
+### Environment Variables
+
+```env
+# Ollama configuration (no API keys required)
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_NLP_MODEL=llama3.2:3b
+OLLAMA_ANALYSIS_MODEL=llama3.2
+OLLAMA_EMBED_MODEL=nomic-embed-text
+OLLAMA_TIMEOUT=30
+```
+
+### Ollama Client (replaces gemini_client.py)
+
+```python
+# backend/app/genai/ollama_client.py
+import httpx, json
+from tenacity import retry, stop_after_attempt, wait_exponential
+
+class OllamaClient:
+    def __init__(self, base_url: str):
+        self.base_url = base_url
+        self.client = httpx.AsyncClient(timeout=30)
+
+    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, max=8))
+    async def generate_json(self, prompt: str, model: str, temperature: float = 0.1) -> dict:
+        response = await self.client.post(
+            f"{self.base_url}/api/generate",
+            json={"model": model, "prompt": prompt, "format": "json",
+                  "options": {"temperature": temperature}, "stream": False}
+        )
+        return json.loads(response.json()["response"])
+
+    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, max=8))
+    async def embed(self, text: str, model: str = "nomic-embed-text") -> list[float]:
+        response = await self.client.post(
+            f"{self.base_url}/api/embeddings",
+            json={"model": model, "prompt": text}
+        )
+        return response.json()["embedding"]
+```
+
+---
+
+## 4. New Feature Modules (What to Build)
+
+### 4.1 Multi-Channel Ingest Normaliser
+
+**File:** `backend/app/routers/channels/`
+
+Each channel adapter normalises incoming data into a `NormalisedMessage` struct before hitting the NLP pipeline. No changes to the pipeline itself.
+
+| Channel | Adapter | Input Format | Notes |
+|---|---|---|---|
+| Web chat | Existing `public.py` | JSON POST | Already working |
+| Email | `email_ingest.py` | MIME / webhook | Parse subject, body, attachments |
+| SMS | `sms_ingest.py` | Twilio/MSG91 webhook | Character-limited; expand with AI |
+| Voice | `voice_ingest.py` | Whisper transcript | Transcribe first, then pipeline |
+| Mobile app | `app_ingest.py` | JSON POST (same as web) | Add device/OS metadata |
+| Social / Branch | `social_ingest.py` | Webhook from social APIs | Rate-limit aware |
+
+```python
+@dataclass
+class NormalisedMessage:
+    text: str
+    channel: str            # web|email|sms|voice|app|social
+    customer_id: str | None
+    raw_payload: dict
+    attachments: list[str]  # S3 URLs
+    language: str           # auto-detected
+    received_at: datetime
+```
+
+### 4.2 SLA Engine
+
+**Files:** `backend/app/sla/engine.py`, `backend/app/sla/breach.py`
+
+**SLA Tiers:**
+
+| Priority | First Response | Resolution | Escalation |
+|---|---|---|---|
+| critical | 30 min | 4 hours | Auto-escalate at 2h |
+| high | 2 hours | 24 hours | Auto-escalate at 12h |
+| medium | 8 hours | 72 hours | Alert at 48h |
+| low | 24 hours | 7 days | Alert at 5 days |
+
+**Schema additions:**
+```sql
+sla_records
+  id                UUID PK
+  complaint_id      UUID FK
+  priority          VARCHAR(50)
+  first_response_due TIMESTAMP
+  resolution_due    TIMESTAMP
+  first_responded_at TIMESTAMP NULL
+  resolved_at       TIMESTAMP NULL
+  sla_breached      BOOLEAN DEFAULT FALSE
+  breach_type       VARCHAR(50)  -- 'first_response' | 'resolution'
+  created_at        TIMESTAMP
+
+escalation_log
+  id            UUID PK
+  complaint_id  UUID FK
+  escalated_by  VARCHAR(100)  -- 'system' | agent_id
+  escalated_to  VARCHAR(100)
+  reason        TEXT
+  escalated_at  TIMESTAMP
+```
+
+**Celery beat schedule:**
+```python
+# Check SLA breaches every 5 minutes
+CELERYBEAT_SCHEDULE = {
+    'check-sla-breaches': {
+        'task': 'app.tasks.sla_tasks.check_and_alert_breaches',
+        'schedule': 300.0,
+    }
+}
+```
+
+### 4.3 Customer 360 Module
+
+**File:** `backend/app/routers/customer360.py`
+
+Returns a unified view of every interaction the customer has had across all channels:
+
+```python
+GET /api/v1/customers/{id}/360
+
+Response:
+{
+  "customer": {...},
+  "total_complaints": 12,
+  "open_complaints": 2,
+  "channels_used": ["web", "email", "sms"],
+  "sentiment_trend": [{"date": "...", "score": -0.4}, ...],
+  "complaint_history": [...],
+  "communication_timeline": [...],   # all messages in/out
+  "preferences": {
+    "preferred_channel": "email",
+    "language": "en",
+    "dnc_status": false,
+    "consent": {...}
+  },
+  "risk_score": 0.72,                # churn/escalation risk
+  "sla_compliance_rate": 0.88        # % complaints resolved on time
+}
+```
+
+### 4.4 Compliance Module
+
+**File:** `backend/app/compliance/`
+
+**DNC (Do Not Contact) checker:**
+```python
+class DNCChecker:
+    async def check(self, customer_id: str, channel: str) -> DNCResult:
+        # Check internal DNC list
+        # Check TRAI DND registry (API integration)
+        # Check channel-specific consent flags
+        return DNCResult(allowed=bool, reason=str)
+```
+
+**Outbound content validator:**
+- Blocks messages containing: loan offers to restricted customers, interest rate claims without disclaimers, banned terms list
+- Flags for supervisor review if confidence < 0.85
+
+**Audit trail:**
+```sql
+compliance_audit
+  id              UUID PK
+  event_type      VARCHAR(100)   -- 'outbound_blocked' | 'dnc_check' | 'consent_change'
+  complaint_id    UUID FK NULL
+  customer_id     UUID FK NULL
+  agent_id        VARCHAR(100)
+  details         JSONB
+  outcome         VARCHAR(50)    -- 'approved' | 'blocked' | 'flagged'
+  created_at      TIMESTAMP
+```
+
+### 4.5 Regulatory Reporting
+
+**File:** `backend/app/routers/regulatory.py`
+
+```
+GET /api/v1/regulatory/report?period=monthly&format=csv
+GET /api/v1/regulatory/report?period=monthly&format=json
+```
+
+Report fields required by RBI Banking Ombudsman guidelines:
+- Total complaints by category
+- Resolution rate + average resolution time
+- Escalated complaints count
+- Complaints pending beyond 30 days
+- Repeat complaints from same customer
+- Channel-wise distribution
+
+### 4.6 Agent Copilot
+
+**File:** `backend/app/genai/agent_copilot.py`
+
+The most impactful new feature — a real-time AI panel in the agent workspace:
+
+```python
+class AgentCopilot:
+    async def get_assist(self, complaint_id: str) -> CopilotAssist:
+        return CopilotAssist(
+            conversation_summary=...,   # "Customer has contacted 3x about the same ₹5000 charge"
+            suggested_response=...,     # Full draft response
+            next_best_actions=[...],    # ["Initiate chargeback", "Escalate to fraud team"]
+            similar_resolved=[...],     # 3 similar resolved complaints
+            knowledge_snippets=[...],   # Relevant policy excerpts
+            compliance_flags=[...],     # Warnings before sending
+        )
+```
+
+### 4.7 CustomerPreference Model
+
+```sql
+customer_preferences
+  id                    UUID PK
+  customer_id           UUID FK UNIQUE
+  preferred_channel     VARCHAR(50)   -- 'email' | 'sms' | 'app' | 'web'
+  preferred_language    VARCHAR(10)
+  communication_time    VARCHAR(50)   -- 'morning' | 'afternoon' | 'evening'
+  marketing_consent     BOOLEAN DEFAULT FALSE
+  transactional_consent BOOLEAN DEFAULT TRUE
+  dnc_registered        BOOLEAN DEFAULT FALSE
+  consent_updated_at    TIMESTAMP
+```
+
+---
+
+## 5. Modified Files from Existing Project
+
+| File | Change |
+|---|---|
+| `backend/app/genai/ollama_client.py` | **CREATE** — Ollama client |
+| `backend/app/genai/prompts.py` | **UPDATE** — prompts for llama3.2 JSON format |
+| `backend/app/pipeline/ollama_pipeline.py` | **CREATE** — Ollama-based NLP pipeline |
+| `backend/app/pipeline/embedder.py` | **UPDATE** — use Ollama nomic-embed-text |
+| `backend/app/genai/response_generator.py` | **UPDATE** — use OllamaClient |
+| `backend/app/config.py` | **UPDATE** — add OLLAMA_* variables |
+| `backend/.env.example` | **UPDATE** — Ollama variables |
+| `backend/app/models/__init__.py` | **EXTEND** — add SLA, compliance, preference models |
+
+---
+
+## 6. New Files to Create
+
+```
+backend/app/
+├── genai/
+│   ├── ollama_client.py        # NEW: replaces gemini_client.py
+│   ├── ollama_pipeline.py      # NEW: replaces gemini_pipeline.py
+│   └── agent_copilot.py        # NEW: real-time agent assist
+├── routers/
+│   ├── channels/
+│   │   ├── email_ingest.py     # NEW
+│   │   ├── sms_ingest.py       # NEW
+│   │   ├── voice_ingest.py     # NEW
+│   │   └── social_ingest.py    # NEW
+│   ├── customer360.py          # NEW
+│   └── regulatory.py           # NEW
+├── sla/
+│   ├── engine.py               # NEW: SLA calculator
+│   └── breach.py               # NEW: breach detection + alerting
+├── compliance/
+│   ├── dnc.py                  # NEW: DNC checker
+│   ├── content_validator.py    # NEW: outbound content rules
+│   └── audit.py                # NEW: audit trail writer
+├── tasks/
+│   ├── celery_app.py           # MODIFY: add SLA beat schedule
+│   └── sla_tasks.py            # NEW: periodic SLA checks
+└── alembic/versions/
+    └── v2_schema_additions.py  # NEW: SLA, compliance, preference tables
+
+frontend/src/
+├── pages/
+│   ├── PublicComplaint.jsx     # UPDATE: multi-channel selector, better UX
+│   ├── Customer360.jsx         # NEW: full customer history view
+│   └── Regulatory.jsx          # NEW: compliance report view
+└── components/
+    ├── Dashboard/
+    │   ├── SLABadge.jsx         # NEW
+    │   ├── SLATimer.jsx         # NEW: countdown to breach
+    │   ├── AgentCopilot.jsx     # NEW: AI assist panel
+    │   └── EscalationModal.jsx  # NEW
+    └── Compliance/
+        ├── DNCBadge.jsx          # NEW
+        └── OutboundChecker.jsx   # NEW
+```
+
+---
+
+## 7. Updated AI Pipeline (7 Steps → 8 Steps)
+
+```
+Step 1: Ollama NLP Analysis        (llama3.2:3b, JSON mode)
+        → category, sentiment, priority, urgency, entities, summary, draft_response
+
+Step 2: Ollama Embedding           (nomic-embed-text, 768-dim)
+        → embedding vector for duplicate detection
+
+Step 3: Duplicate Detection        (cosine similarity via pgvector)
+        → duplicate_ids[], cluster_size, parent_complaint_id
+
+Step 4: SLA Assignment             (rule-based, deterministic)
+        → sla_record created with response_due + resolution_due timestamps
+
+Step 5: Root Cause Analysis        (llama3.2, async, low-priority)
+        → tags complaint with root_cause_hypothesis if cluster_size ≥ 3
+
+Step 6: Draft Response             (llama3.2:3b with conversation context)
+        → personalised draft using customer name + history + complaint type
+
+Step 7: Compliance Check           (rule-based + llama3.2:3b)
+        → DNC check, content validation, consent verification
+
+Step 8: WebSocket Broadcast        (existing)
+        → notify all connected dashboard clients
+```
+
+---
+
+## 8. Updated API Reference
+
+### New Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/v1/customers/{id}/360` | Full customer 360 view |
+| `GET` | `/api/v1/complaints/{id}/sla` | SLA status + countdown |
+| `POST` | `/api/v1/complaints/{id}/escalate` | Manual escalation |
+| `GET` | `/api/v1/complaints/{id}/copilot` | Agent AI assist |
+| `GET` | `/api/v1/regulatory/report` | Regulatory export |
+| `GET` | `/api/v1/compliance/audit` | Audit trail |
+| `POST` | `/api/v1/compliance/dnc-check` | Pre-send DNC check |
+| `GET` | `/api/v1/analytics/root-cause` | AI root cause clusters |
+| `PATCH` | `/api/v1/customers/{id}/preferences` | Update contact preferences |
+| `POST` | `/api/v1/channels/email/ingest` | Email webhook endpoint |
+| `POST` | `/api/v1/channels/sms/ingest` | SMS webhook endpoint |
+| `POST` | `/api/v1/channels/voice/ingest` | Voice transcript endpoint |
+
+---
+
+## 9. Frontend UX Specifications
+
+### 9.1 Public Complaint Portal (`/submit-complaint`)
+**Design:** Dark, professional, trust-inspiring  
+**Key elements:**
+- Channel selector tabs (Web / Email / SMS / Voice / App) at the top
+- AI-powered chat interface with typing indicators
+- Real-time sentiment detection visible to user ("We understand this is urgent")
+- Quick-reply chips for common complaint types
+- Case reference generated immediately on submission
+- Optional name/email/phone fields (progressive disclosure — shown after first message)
+- Status tracker: Received → In Review → Resolved (shown after submission)
+
+### 9.2 Agent Dashboard (`/`)
+**Layout:** Left sidebar + main complaint list + right detail panel (3-column)
+
+**Left sidebar:**
+- SLA breach counter (red badge if > 0)
+- Filter by: channel, priority, category, sentiment, SLA status
+- My assignments / All complaints / Escalated / Resolved
+- Live WebSocket indicator
+
+**Main list:**
+- Each complaint card shows: channel icon, category badge, sentiment indicator, SLA countdown timer, priority dot
+- Colour coding: red left border = SLA breached, amber = approaching breach
+- Virtual list (react-window) for performance
+
+**Right panel — Complaint Detail:**
+- Top: Customer name + channel + created at + SLA status bar
+- Middle: Full conversation timeline (all channels, chronological)
+- Agent Copilot panel (expandable, AI-powered):
+  - Conversation summary (1-2 sentences)
+  - 3 similar resolved complaints
+  - Draft response (editable)
+  - Compliance warnings (if any)
+  - Next-best actions
+- Bottom: Response editor + Send button with compliance pre-check
+
+### 9.3 Analytics (`/analytics`)
+**Panels:**
+- KPI row: Total complaints / Avg resolution time / SLA compliance % / Escalation rate
+- Category trend chart (last 30 days, line chart per category)
+- Sentiment heatmap (daily × sentiment band)
+- Channel distribution donut
+- Root cause clusters (AI-detected, grouped by theme)
+- SLA breach analysis by agent/team
+
+### 9.4 Customer 360 (`/customers/{id}`)
+**Panels:**
+- Customer header: name, risk score badge, preferred channel, DNC status
+- Timeline: all interactions across all channels, infinite scroll
+- Complaint history table with resolution status
+- Sentiment trend sparkline
+- Preference management controls
+
+---
+
+## 10. Database Schema Additions (Delta from v1)
+
+```sql
+-- New tables in v2 migration
+
+sla_records (
+  id UUID PK, complaint_id UUID FK,
+  first_response_due TIMESTAMP, resolution_due TIMESTAMP,
+  first_responded_at TIMESTAMP NULL, resolved_at TIMESTAMP NULL,
+  sla_breached BOOLEAN DEFAULT FALSE, breach_type VARCHAR(50)
+)
+
+escalation_log (
+  id UUID PK, complaint_id UUID FK,
+  escalated_by VARCHAR(100), escalated_to VARCHAR(100),
+  reason TEXT, escalated_at TIMESTAMP
+)
+
+customer_preferences (
+  id UUID PK, customer_id UUID FK UNIQUE,
+  preferred_channel VARCHAR(50), preferred_language VARCHAR(10),
+  marketing_consent BOOLEAN, transactional_consent BOOLEAN,
+  dnc_registered BOOLEAN, consent_updated_at TIMESTAMP
+)
+
+compliance_audit (
+  id UUID PK, event_type VARCHAR(100),
+  complaint_id UUID NULL, customer_id UUID NULL,
+  agent_id VARCHAR(100), details JSONB,
+  outcome VARCHAR(50), created_at TIMESTAMP
+)
+
+-- Additions to existing tables
+ALTER TABLE complaints ADD COLUMN sla_status VARCHAR(50) DEFAULT 'on_track';
+ALTER TABLE complaints ADD COLUMN root_cause_tag VARCHAR(200) NULL;
+ALTER TABLE ai_analysis ADD COLUMN conversation_summary TEXT NULL;
+ALTER TABLE ai_analysis ADD COLUMN next_best_actions JSONB NULL;
+ALTER TABLE messages ADD COLUMN language VARCHAR(10) DEFAULT 'en';
+
+-- pgvector for semantic search (replaces JSON embedding storage)
+CREATE EXTENSION IF NOT EXISTS vector;
+ALTER TABLE ai_analysis ADD COLUMN embedding_vec vector(768);
+CREATE INDEX ON ai_analysis USING ivfflat (embedding_vec vector_cosine_ops);
+```
+
+---
+
+## 11. Infrastructure Changes
+
+| Component | v1 | v2 Change |
+|---|---|---|
+| AI provider | Gemini API (external) | Ollama (local, port 11434) |
+| Embedding storage | JSONB column | pgvector (768-dim, IVFFlat index) |
+| Voice transcription | N/A | Whisper (via `openai-whisper` pip, local) |
+| Celery beat | Not used | Enable for SLA monitoring (every 5 min) |
+| File storage | N/A | Local `/uploads/` or S3-compatible (MinIO) |
+
+### Updated requirements.txt additions
+
+```
+# Add to existing requirements
+ollama>=0.1.7          # Ollama Python client
+pgvector>=0.2.4        # pgvector ORM integration
+openai-whisper>=20231117  # Voice transcription (optional)
+python-multipart>=0.0.9   # File upload support
+celery[redis]>=5.4.x   # Already exists, add beat
+```
+
+---
+
+## 12. Migration Guide from v1 → v2
+
+### Step 1: Environment Configuration
+```bash
+# Add to .env
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_NLP_MODEL=llama3.2:3b
+OLLAMA_ANALYSIS_MODEL=llama3.2
+OLLAMA_EMBED_MODEL=nomic-embed-text
+OLLAMA_TIMEOUT=30
+```
+
+### Step 2: Database migration
+```bash
+uv run alembic upgrade head  # applies v2 migration
+```
+
+### Step 3: Migrate embeddings
+```bash
+uv run python scripts/migrate_embeddings.py  
+# Re-embeds existing complaints using nomic-embed-text → populates embedding_vec column
+```
+
+### Step 4: Install Ollama models
+```bash
+ollama pull llama3.2:3b && ollama pull llama3.2 && ollama pull nomic-embed-text
+```
+
+---
+
+## 13. Non-Functional Requirements
+
+| Requirement | Target |
+|---|---|
+| Complaint intake latency (API response) | < 200ms (async, returns reference immediately) |
+| AI pipeline completion time | < 8s per complaint (Ollama 3b model) |
+| Dashboard real-time update lag | < 500ms (WebSocket) |
+| Concurrent complaints processable | 50/min (Celery workers × 3) |
+| Data privacy | All AI processing on-premise (Ollama) |
+| Uptime | 99.5% (single-region) |
+| Audit trail retention | 7 years (regulatory requirement) |
+| SLA check frequency | Every 5 minutes (Celery beat) |
+
+---
+
+## 14. Development Priorities (Sprint Order)
+
+### Sprint 1 (Week 1-2): Core AI swap
+1. Replace Gemini client with Ollama client
+2. Update prompts for llama3.2 JSON mode
+3. Replace embedder with nomic-embed-text
+4. Migrate embedding storage to pgvector
+5. Test full pipeline end-to-end
+
+### Sprint 2 (Week 3-4): SLA + Compliance
+1. SLA engine + schema
+2. SLA breach Celery beat task
+3. Compliance module (DNC + content validator)
+4. Audit trail
+5. SLA badges in dashboard
+
+### Sprint 3 (Week 5-6): Multi-channel + Customer 360
+1. Email + SMS ingest adapters
+2. Voice ingest (Whisper)
+3. Customer 360 API + UI page
+4. Preference management
+
+### Sprint 4 (Week 7-8): Agent Copilot + Analytics
+1. Agent Copilot panel (AI assist)
+2. Conversation summary
+3. Next-best actions
+4. Root cause analytics
+5. Regulatory report export
+
+### Sprint 5 (Week 9-10): UI polish + compliance reporting
+1. Full frontend redesign (PublicComplaint + Dashboard)
+2. Regulatory reporting page
+3. Load testing + performance tuning
+4. Documentation update
+
+---
+
+---
+
+## 15. System Requirements
+
+### Minimum Versions
+
+Verify your development environment with:
+
+```bash
+python --version      # Python 3.10+
+node --version        # Node.js 18+
+npm --version         # npm 9+
+psql --version        # PostgreSQL 15+
+redis-cli --version   # Redis 7+
+```
+
+### Installation
+
+- **Python 3.10+** — [Download from python.org](https://www.python.org/downloads/)
+- **Node.js 18+** — [Download from nodejs.org](https://nodejs.org/)
+- **PostgreSQL 15+** — [Download and install locally](https://www.postgresql.org/download/)
+- **Redis 7+** — [Download and install locally](https://redis.io/download)
+- **Git** — [Download from git-scm.com](https://git-scm.com/)
+
+---
+
+*OmniResolve v2 — Built with FastAPI · React · Ollama · pgvector · PostgreSQL · Celery · Redis*
